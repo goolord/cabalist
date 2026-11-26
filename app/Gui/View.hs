@@ -21,7 +21,6 @@ where
 
 import Control.Exception (SomeException, try)
 import Control.Monad (forM_, join, unless, void, when)
-import Data.Char (chr)
 import Data.Foldable (toList)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (find, findIndex)
@@ -45,9 +44,8 @@ import Gui.State
 import Gui.Style
 import NanoUI
 import NanoUI.Backend.Sdl (FileDialogId, FileDialogResult (..), askOpenFolderDialog, defaultFileDialogOptions, pollFileDialogUi, setSdlUiScale)
-import NanoUI.Context (Context (..))
-import NanoUI.Monad (askContext, askInput)
-import NanoUI.Testing (UiCursorKind (..), textFieldActive)
+import NanoUI.Shortcut qualified as K
+import NanoUI.Widgets.Custom (CustomWidgetSpec (..), customWidget, defaultCustomWidgetSpec, runCanvasFor)
 import System.FilePath (takeFileName, (</>))
 import System.Info (os)
 import System.Process (spawnProcess)
@@ -56,7 +54,9 @@ import System.Process (spawnProcess)
 -- Caches kept between frames
 
 data ViewCache = ViewCache
-  { vcFolderDialog :: !(IORef (Maybe FileDialogId))
+  { vcVars :: !Vars
+  , vcFolderDialog :: !(IORef (Maybe FileDialogId))
+  , vcLogWid :: !(IORef (Maybe WidgetId))
   , vcInitialPath :: !FilePath
   , vcOpened :: !(IORef Bool)
   -- ^ Whether the initial repository has been opened yet.
@@ -68,25 +68,20 @@ data ViewCache = ViewCache
   }
 
 newViewCache :: FilePath -> IO ViewCache
-newViewCache initial = ViewCache <$> newIORef Nothing <*> pure initial <*> newIORef False <*> newIORef 0 <*> newIORef Nothing
+newViewCache initial = do
+  vcVars <- newVars
+  vcFolderDialog <- newIORef Nothing
+  vcLogWid <- newIORef Nothing
+  vcOpened <- newIORef False
+  vcFailSeen <- newIORef 0
+  vcAutoJob <- newIORef Nothing
+  pure ViewCache {vcInitialPath = initial, ..}
 
 --------------------------------------------------------------------------------
 -- One frame's inputs
 
--- | A piece of the view's own state: its value this frame, and its setter.
-data Var a = Var
-  { val :: !a
-  , put :: a -> NanoUI ()
-  }
-
-var :: NanoUI (a, a -> NanoUI ()) -> NanoUI (Var a)
-var hook = uncurry Var <$> hook
-
--- | Show a control for a variable and keep what it returns.
-bind :: Eq a => Var a -> (a -> NanoUI a) -> NanoUI ()
-bind v control = do
-  new <- control (val v)
-  when (new /= val v) (put v new)
+put :: Eq a => Var a -> a -> NanoUI ()
+put = writeVar
 
 -- | A release the user must confirm.
 data Pending = Pending
@@ -131,45 +126,105 @@ data Vars = Vars
   -- them, tabs expanded. Logs only grow, so each line is looked at once.
   }
 
-useVars :: NanoUI Vars
-useVars = do
-  selected <- var (useState Nothing)
-  selecting <- var (useFlag False)
-  checked <- var (useState Set.empty)
-  selectedJob <- var (useState Nothing)
-  logOpen <- var (useFlag False)
-  moreOpen <- var (useFlag False)
-  detailsOpen <- var (useFlag False)
-  bumpFor <- var (useState Nothing)
-  bumpChoice <- var (useInt (fromEnum BumpD))
-  bumpCommit <- var (useFlag True)
-  pending <- var (useState Nothing)
-  loginOpen <- var (useFlag False)
-  loginMode <- var (useInt 0)
-  loginUser <- var (useText "")
-  loginPass <- var (useText "")
-  loginToken <- var (useText "")
-  loginRemember <- var (useFlag False)
-  settingsOpen <- var (useFlag False)
-  formatDraft <- var (useText "")
-  remoteDraft <- var (useText "")
-  hlintDraft <- var (useFlag False)
-  buildDraft <- var (useFlag False)
-  siblingsDraft <- var (useFlag False)
-  dryRunDraft <- var (useFlag False)
-  scaleDraft <- var (useInt 0)
-  logSticky <- var (useFlag True)
-  logPrevY <- var (useFloat 0)
-  logWidest <- var (useState (-1, 0, ""))
+newVars :: IO Vars
+newVars = do
+  selected <- newVar Nothing
+  selecting <- newVar False
+  checked <- newVar Set.empty
+  selectedJob <- newVar Nothing
+  logOpen <- newVar False
+  moreOpen <- newVar False
+  detailsOpen <- newVar False
+  bumpFor <- newVar Nothing
+  bumpChoice <- newVar (fromEnum BumpD)
+  bumpCommit <- newVar True
+  pending <- newVar Nothing
+  loginOpen <- newVar False
+  loginMode <- newVar 0
+  loginUser <- newVar ""
+  loginPass <- newVar ""
+  loginToken <- newVar ""
+  loginRemember <- newVar False
+  settingsOpen <- newVar False
+  formatDraft <- newVar ""
+  remoteDraft <- newVar ""
+  hlintDraft <- newVar False
+  buildDraft <- newVar False
+  siblingsDraft <- newVar False
+  dryRunDraft <- newVar False
+  scaleDraft <- newVar 0
+  logSticky <- newVar True
+  logPrevY <- newVar 0
+  logWidest <- newVar (-1, 0, "")
   pure Vars {..}
+
+data Snapshot = Snapshot
+  { snapSelected :: !(Maybe Text)
+  , snapSelecting :: !Bool
+  , snapChecked :: !(Set Text)
+  , snapSelectedJob :: !(Maybe Int)
+  , snapLogOpen :: !Bool
+  , snapDetailsOpen :: !Bool
+  , snapBumpFor :: !(Maybe Text)
+  , snapBumpChoice :: !Int
+  , snapBumpCommit :: !Bool
+  , snapPending :: !(Maybe Pending)
+  , snapLoginOpen :: !Bool
+  , snapLoginMode :: !Int
+  , snapLoginUser :: !Text
+  , snapLoginPass :: !Text
+  , snapLoginToken :: !Text
+  , snapLoginRemember :: !Bool
+  , snapSettingsOpen :: !Bool
+  , snapFormatDraft :: !Text
+  , snapRemoteDraft :: !Text
+  , snapHlintDraft :: !Bool
+  , snapBuildDraft :: !Bool
+  , snapSiblingsDraft :: !Bool
+  , snapDryRunDraft :: !Bool
+  , snapScaleDraft :: !Int
+  , snapLogSticky :: !Bool
+  , snapLogPrevY :: !Float
+  , snapLogWidest :: !(Int, Int, Text)
+  }
+
+readSnapshot :: Vars -> IO Snapshot
+readSnapshot Vars {..} = do
+  snapSelected <- readVarIO selected
+  snapSelecting <- readVarIO selecting
+  snapChecked <- readVarIO checked
+  snapSelectedJob <- readVarIO selectedJob
+  snapLogOpen <- readVarIO logOpen
+  snapDetailsOpen <- readVarIO detailsOpen
+  snapBumpFor <- readVarIO bumpFor
+  snapBumpChoice <- readVarIO bumpChoice
+  snapBumpCommit <- readVarIO bumpCommit
+  snapPending <- readVarIO pending
+  snapLoginOpen <- readVarIO loginOpen
+  snapLoginMode <- readVarIO loginMode
+  snapLoginUser <- readVarIO loginUser
+  snapLoginPass <- readVarIO loginPass
+  snapLoginToken <- readVarIO loginToken
+  snapLoginRemember <- readVarIO loginRemember
+  snapSettingsOpen <- readVarIO settingsOpen
+  snapFormatDraft <- readVarIO formatDraft
+  snapRemoteDraft <- readVarIO remoteDraft
+  snapHlintDraft <- readVarIO hlintDraft
+  snapBuildDraft <- readVarIO buildDraft
+  snapSiblingsDraft <- readVarIO siblingsDraft
+  snapDryRunDraft <- readVarIO dryRunDraft
+  snapScaleDraft <- readVarIO scaleDraft
+  snapLogSticky <- readVarIO logSticky
+  snapLogPrevY <- readVarIO logPrevY
+  snapLogWidest <- readVarIO logWidest
+  pure Snapshot {..}
 
 data Frame = Frame
   { env :: Env
   , cache :: ViewCache
-  , ctx :: Context
-  , inp :: Input
   , st :: AppState
   , vars :: Vars
+  , snap :: Snapshot
   , repo :: Maybe Repo
   , packages :: [Package]
   , current :: Maybe Package
@@ -177,27 +232,26 @@ data Frame = Frame
   , jobs :: [Job]
   , job :: Maybe Job
   -- ^ The job the log shows: the one picked, or the one running, or the newest.
-  , anyModal :: Bool
   , now :: Double
   }
 
-prepareFrame :: Env -> ViewCache -> Context -> Input -> AppState -> Vars -> IO Frame
-prepareFrame env cache ctx inp st vars@Vars {..} = do
+prepareFrame :: Env -> ViewCache -> AppState -> Vars -> IO Frame
+prepareFrame env cache st vars = do
   t <- getMonotonicTime
+  snap <- readSnapshot vars
   let repo = stRepo st
       packages = maybe [] repoPackages repo
       jobs = toList (stJobs st)
   pure
     Frame
-      { current = case val selected >>= \n -> find ((== n) . pkgName) packages of
+      { current = case snapSelected snap >>= \n -> find ((== n) . pkgName) packages of
           Just p -> Just p
           Nothing -> listToMaybe packages
-      , job = case val selectedJob >>= \i -> find ((== i) . jobId) jobs of
+      , job = case snapSelectedJob snap >>= \i -> find ((== i) . jobId) jobs of
           Just j -> Just j
           Nothing -> case find ((== JobRunning) . jobStatus) jobs of
             Just j -> Just j
             Nothing -> listToMaybe (reverse jobs)
-      , anyModal = isJust (val bumpFor) || isJust (val pending) || val loginOpen || val settingsOpen
       , now = t
       , ..
       }
@@ -207,16 +261,15 @@ prepareFrame env cache ctx inp st vars@Vars {..} = do
 
 appView :: Env -> ViewCache -> NanoUI ()
 appView env cache = do
-  ctx <- askContext
-  inp <- askInput
-  uiIO $ readIORef (ctxWakeLoop ctx) >>= mapM_ (writeIORef (envWake env))
-  opened <- uiIO (readIORef (vcOpened cache))
-  unless opened $ uiIO $ do
+  wake <- askWake
+  liftIO (writeIORef (envWake env) wake)
+  opened <- liftIO (readIORef (vcOpened cache))
+  unless opened $ liftIO $ do
     writeIORef (vcOpened cache) True
     unless (null (vcInitialPath cache)) $ openRepo env (vcInitialPath cache)
-  st <- uiIO (readState env)
-  vars <- useVars
-  frame <- uiIO (prepareFrame env cache ctx inp st vars)
+  st <- liftIO (readState env)
+  let vars = vcVars cache
+  frame <- liftIO (prepareFrame env cache st vars)
   openLogOnFailure frame
   setSdlUiScale (stUiScale st)
 
@@ -244,22 +297,22 @@ listW = 340
 
 -- | Open the log on a job that failed, once: the failure is what to read.
 openLogOnFailure :: Frame -> NanoUI ()
-openLogOnFailure Frame {vars = Vars {..}, ..} = do
-  seen <- uiIO (readIORef (vcFailSeen cache))
+openLogOnFailure Frame {vars = Vars {..}, snap = Snapshot {..}, ..} = do
+  seen <- liftIO (readIORef (vcFailSeen cache))
   let failed = [jobId j | j <- jobs, isFailure (jobStatus j)]
   case reverse failed of
     newest : _ | newest > seen -> do
-      uiIO (writeIORef (vcFailSeen cache) newest >> writeIORef (vcAutoJob cache) (Just newest))
+      liftIO (writeIORef (vcFailSeen cache) newest >> writeIORef (vcAutoJob cache) (Just newest))
       put logOpen True
       put selectedJob (Just newest)
     _ -> do
       -- Once a newer step is under way, the log follows it again, unless the
       -- failed job was picked by hand.
-      auto <- uiIO (readIORef (vcAutoJob cache))
+      auto <- liftIO (readIORef (vcAutoJob cache))
       forM_ auto $ \a ->
         when (any (\j -> jobId j > a && not (jobFinished (jobStatus j))) jobs) $ do
-          uiIO (writeIORef (vcAutoJob cache) Nothing)
-          when (val selectedJob == Just a) (put selectedJob Nothing)
+          liftIO (writeIORef (vcAutoJob cache) Nothing)
+          when (snapSelectedJob == Just a) (put selectedJob Nothing)
   where
     isFailure = \case
       JobFailed _ -> True
@@ -271,23 +324,23 @@ openLogOnFailure Frame {vars = Vars {..}, ..} = do
 -- | The repository's name and path, and what applies to all of it.
 header :: Frame -> NanoUI ()
 header frame@Frame {vars = Vars {..}, ..} =
-  rowWith (fillW . fixedH 60 . padXY 20 0 . gap 12 . alignMid . tight) $ do
+  rowWith (fillW . fixedH 60 . padXY 20 0 . gap 12 . alignMiddle . tight) $ do
     case repo of
       Just r -> do
-        labelWith (tight . alignMid . fontSize sizeTitle . fontSemiBold . ink palText) (T.pack (takeFileName (repoRoot r)))
-        labelWith (tight . alignMid . fontSize sizeSmall . ink palQuiet) (T.pack (repoRoot r))
-      Nothing -> labelWith (tight . alignMid . fontSize sizeTitle . fontSemiBold . ink palText) "cabalist"
+        labelWith (tight . alignMiddle . fontSize sizeTitle . fontSemiBold . ink palText) (T.pack (takeFileName (repoRoot r)))
+        labelWith (tight . alignMiddle . fontSize sizeSmall . ink palQuiet) (T.pack (repoRoot r))
+      Nothing -> labelWith (tight . alignMiddle . fontSize sizeTitle . fontSemiBold . ink palText) "cabalist"
     case (stLoading st, stError st) of
-      (Just msg, _) -> spinnerWith alignMid 14 >> small palQuiet msg
+      (Just msg, _) -> spinnerWith alignMiddle 14 >> small palQuiet msg
       (_, Just err) -> small palCoral (ellipsize 90 err)
-      _ -> when (stHackageLoading st) $ spinnerWith alignMid 14 >> small palQuiet "Asking Hackage"
+      _ -> when (stHackageLoading st) $ spinnerWith alignMiddle 14 >> small palQuiet "Asking Hackage"
     flex
     forM_ (stLoginError st) $ \e -> small palCoral (ellipsize 60 e)
     when (stDryRun st) $ small palAmber "Dry run"
     styled quiet $ do
       whenM (compactButton "Open…") (askFolder frame)
       disabledWhen (isNothing repo || isJust (stLoading st)) $
-        whenM (compactButton "Refresh") (uiIO (refresh frame))
+        whenM (compactButton "Refresh") (liftIO (refresh frame))
       whenM (compactButton (loginLabel st)) $ do
         -- Show the login in use, as saved or as typed earlier.
         case stCredentials st of
@@ -316,8 +369,8 @@ loginLabel st = case (stCredentials st, stCabalLogin st) of
 
 askFolder :: Frame -> NanoUI ()
 askFolder Frame {..} = do
-  asked <- askOpenFolderDialog defaultFileDialogOptions
-  forM_ asked $ \did -> uiIO (writeIORef (vcFolderDialog cache) (Just did))
+  did <- askOpenFolderDialog defaultFileDialogOptions
+  liftIO (writeIORef (vcFolderDialog cache) (Just did))
 
 -- | Read the repository and Hackage again.
 refresh :: Frame -> IO ()
@@ -325,27 +378,27 @@ refresh Frame {..} = forM_ repo $ \r -> openRepo env (repoRoot r)
 
 pollFolder :: Frame -> NanoUI ()
 pollFolder Frame {..} = do
-  asked <- uiIO (readIORef (vcFolderDialog cache))
+  asked <- liftIO (readIORef (vcFolderDialog cache))
   forM_ asked $ \did ->
     pollFileDialogUi did >>= \case
       FileDialogPending -> pure ()
-      FileDialogSelected (path : _) -> uiIO (writeIORef (vcFolderDialog cache) Nothing >> openRepo env path)
-      _ -> uiIO (writeIORef (vcFolderDialog cache) Nothing)
+      FileDialogSelected (path : _) -> liftIO (writeIORef (vcFolderDialog cache) Nothing >> openRepo env path)
+      _ -> liftIO (writeIORef (vcFolderDialog cache) Nothing)
 
 --------------------------------------------------------------------------------
 -- Package list
 
 packageList :: Frame -> NanoUI ()
-packageList frame@Frame {vars = Vars {..}, ..} =
+packageList frame@Frame {vars = Vars {..}, snap = Snapshot {..}, ..} =
   columnWith (fillW . fillH . gap 0 . tight) $ do
-    rowWith (fillW . fixedH 44 . padXY 16 0 . gap 4 . alignMid . tight) $
-      if val selecting
+    rowWith (fillW . fixedH 44 . padXY 16 0 . gap 4 . alignMiddle . tight) $
+      if snapSelecting
         then styled quiet $ do
           whenM (compactButton "Select unreleased") (put checked (Set.fromList (map pkgName unreleased)))
           flex
           whenM (compactButton "Done") (put selecting False >> put checked Set.empty)
         else do
-          labelWith (tight . alignMid . ink palMuted) (countOf (length packages) "package")
+          labelWith (tight . alignMiddle . ink palMuted) (countOf (length packages) "package")
           flex
           styled quiet $ unless (null packages) $ whenM (compactButton "Select") (put selecting True)
     scrollWith (fillW . fillH . tight) $
@@ -356,14 +409,14 @@ packageList frame@Frame {vars = Vars {..}, ..} =
     unreleased = [p | p <- packages, Just s <- [repo >>= \r -> repoStage r p], s `elem` [StageReadyToTag, StageTagged, StageCandidate, StageUploaded]]
 
 packageRow :: Frame -> Package -> NanoUI ()
-packageRow Frame {vars = Vars {..}, ..} p =
-  rowWith (fillW . fixedH 52 . gap 0 . alignMid . tight) $ do
-    when (val selecting) $ do
+packageRow Frame {vars = Vars {..}, snap = Snapshot {..}, ..} p =
+  rowWith (fillW . fixedH 52 . gap 0 . alignMiddle . tight) $ do
+    when snapSelecting $ do
       spacer (Fixed 12) Fit
-      let isChecked = pkgName p `Set.member` val checked
-      ticked <- rowWith (alignMid . tight) (checkbox "" isChecked)
+      let isChecked = pkgName p `Set.member` snapChecked
+      ((), ticked) <- rowWith (alignMiddle . tight) (withValue isChecked (checkbox ""))
       when (ticked /= isChecked) $
-        put checked (if ticked then Set.insert (pkgName p) (val checked) else Set.delete (pkgName p) (val checked))
+        put checked (if ticked then Set.insert (pkgName p) snapChecked else Set.delete (pkgName p) snapChecked)
     clicked <- listRow isSelected (pkgName p) (showVersion (pkgVersion p)) note'
     when clicked $ put selected (Just (pkgName p)) >> put moreOpen False
   where
@@ -391,9 +444,9 @@ listRow isSelected title version note' = do
   (resp, ()) <-
     customWidget
       defaultCustomWidgetSpec
-        { widgetLayout = (fillW . fixedH 52 . alignMid) defaultLayout
+        { widgetLayout = fillW . fixedH 52 . alignMiddle
         , widgetContent = drawKey (T.intercalate "\0" [title, version, noteText]) [noteColour] [if isSelected then 1 else 0]
-        , widgetDraw = \dc r -> runCanvas $ do
+        , widgetDraw = \dc r -> runCanvasFor dc $ do
             let fm = cdcFont dc
                 bg
                   | isSelected = palSelect palette
@@ -411,22 +464,22 @@ listRow isSelected title version note' = do
             unless (T.null noteText) $ do
               drawCircle (V2 (x0 + 3) y2) 3 noteColour
               drawText (V2 (x0 + 12) y2) AlignStart AlignMiddle noteText (palQuiet palette)
-        , widgetCursor = Just (const UiCursorPointer)
+        , widgetCursor = Just (\_ _ _ -> UiCursorPointer)
         }
   pure (respClicked resp)
 
 -- | Steps for every ticked package at once, in dependency order.
 batchBar :: Frame -> NanoUI ()
-batchBar Frame {vars = Vars {..}, ..} = do
-  let ticked = [p | p <- packages, pkgName p `Set.member` val checked]
+batchBar Frame {vars = Vars {..}, snap = Snapshot {..}, ..} = do
+  let ticked = [p | p <- packages, pkgName p `Set.member` snapChecked]
       ordered = releaseOrder packages ticked
-      queue action = uiIO (enqueue env False [(p, action) | p <- ordered])
-  when (val selecting && not (null ticked)) $ do
+      queue action = liftIO (enqueue env False [(p, action) | p <- ordered])
+  when (snapSelecting && not (null ticked)) $ do
     separator
     columnWith (fillW . padXY 16 14 . gap 10 . tight) $ do
       labelWith (tight . fillW . ink palMuted) (countOf (length ticked) "package" <> ", dependencies first:")
       labelWith (tight . fillW . fontSize sizeSmall . ink palQuiet) (T.intercalate ", " (map pkgName ordered))
-      rowWith (fillW . gap 8 . alignMid . tight) $ do
+      rowWith (fillW . gap 8 . alignMiddle . tight) $ do
         whenM (compactButton "Tag and build") (queue ActTagDist)
         whenM (compactButton "Upload candidates") (queue ActUpload)
       styled primary $
@@ -458,7 +511,7 @@ emptyState frame =
     whenM (styled primary (actionButton "Open…")) (askFolder frame)
 
 packageRelease :: Frame -> Repo -> Package -> Maybe PkgStatus -> NanoUI ()
-packageRelease frame@Frame {vars = Vars {..}} r p mStatus = do
+packageRelease frame@Frame {vars = Vars {..}, snap = Snapshot {..}} r p mStatus = do
   rowWith (fillW . gap 12 . tight) $ do
     labelWith (tight . alignBaseline . fontSize sizeDisplay . fontSemiBold . ink palText) (pkgName p)
     labelWith (tight . alignBaseline . fontSize sizeTitle . ink palQuiet) (showVersion (pkgVersion p))
@@ -468,7 +521,7 @@ packageRelease frame@Frame {vars = Vars {..}} r p mStatus = do
   forM_ mStatus (hackageLinks p)
   spacer Fit (Fixed 28)
   case mStatus of
-    Nothing -> rowWith (tight . gap 8 . alignMid) $ spinnerWith alignMid 16 >> small palQuiet "Reading the repository"
+    Nothing -> rowWith (tight . gap 8 . alignMiddle) $ spinnerWith alignMiddle 16 >> small palQuiet "Reading the repository"
     Just s -> do
       let next = stage p s
           (at, colour) = trackPosition next
@@ -486,9 +539,9 @@ packageRelease frame@Frame {vars = Vars {..}} r p mStatus = do
           forM_ (zip [0 :: Int ..] notes) $ \(i, w) -> withKey i $
             labelWith (tight . fillW . ink palAmber) w
       spacer Fit (Fixed 32)
-      toggled <- disclosure (val detailsOpen) "Details"
-      when toggled (put detailsOpen (not (val detailsOpen)))
-      when (val detailsOpen) $ do
+      toggled <- disclosure snapDetailsOpen "Details"
+      when toggled (put detailsOpen (not snapDetailsOpen))
+      when snapDetailsOpen $ do
         spacer Fit (Fixed 8)
         facts r p s
 
@@ -519,7 +572,7 @@ trackSteps frame@Frame {vars = Vars {..}, ..} p next
   | isJust (busyWith frame p) = map (const Nothing) trackNames
   | otherwise = [version, tag, candidate, published]
   where
-    queue force action = uiIO (enqueue env force [(p, action)])
+    queue force action = liftIO (enqueue env force [(p, action)])
     version = case next of
       StageCommitBump -> Just ("Commit version bump", queue False ActCommitBump)
       _ -> Just ("Bump version…", put bumpFor (Just (pkgName p)))
@@ -582,7 +635,7 @@ hackageLinks p s =
           [ [inlineWith (ink palQuiet) (name <> "  "), hyperlink url (T.drop (T.length "https://") url), "      "]
           | (name, url) <- links
           ]
-    forM_ clicked (uiIO . openUrl)
+    forM_ clicked (liftIO . openUrl)
   where
     published = isPublished p s
     links =
@@ -610,11 +663,11 @@ unreleasedDependencies r p =
 -- stop the release is at, and the one other stop worth a button of its own.
 actions :: Frame -> Package -> PkgStatus -> Stage -> NanoUI ()
 actions frame p s next =
-  rowWith (fillW . gap 10 . alignMid . tight) $ do
+  rowWith (fillW . gap 10 . alignMiddle . tight) $ do
     case busyWith frame p of
       Just j -> do
-        spinnerWith alignMid 18
-        labelWith (tight . alignMid . ink palMuted) (actionLabel (jobAction j) <> (if jobStatus j == JobQueued then ", waiting" else ""))
+        spinnerWith alignMiddle 18
+        labelWith (tight . alignMiddle . ink palMuted) (actionLabel (jobAction j) <> (if jobStatus j == JobQueued then ", waiting" else ""))
       Nothing -> do
         forM_ (atStop steps (fst (trackPosition next))) $ \(txt, go) -> whenM (styled primary (actionButton txt)) go
         styled quiet $ forM_ beside $ \(txt, go) -> whenM (actionButton txt) go
@@ -632,9 +685,9 @@ actions frame p s next =
 moreMenu :: Frame -> Package -> PkgStatus -> Stage -> NanoUI ()
 moreMenu Frame {vars = Vars {..}, ..} p s next = do
   btn <- styled quiet (actionButton' "More")
-  when (respClicked btn) (put moreOpen (not (val moreOpen)))
-  let cfg = (defaultPopupConfig (AnchorRect (respRect btn))) {cfgPlacement = PlacementBelow, cfgOffset = 4}
-  (popupResp, chosen) <- popup (val moreOpen) cfg $
+  when (respClicked btn) (modifyVar moreOpen not)
+  let cfg = (defaultPopupConfig (AnchorRect (respRect btn))) {popupPlacement = PlacementBelow, popupOffset = 4}
+  (popupResp, chosen) <- popup' moreOpen cfg $
     columnWith (tight . gap 0 . minW 240) $ do
       picks <-
         sequence
@@ -652,14 +705,14 @@ moreMenu Frame {vars = Vars {..}, ..} p s next = do
       menuSeparator
       web <-
         sequence
-          [ item True "View candidate on Hackage" (uiIO (openUrl (candidateUrl (pkgId p))))
-          , item True "View package on Hackage" (uiIO (openUrl (packageUrl (pkgName p))))
+          [ item True "View candidate on Hackage" (liftIO (openUrl (candidateUrl (pkgId p))))
+          , item True "View package on Hackage" (liftIO (openUrl (packageUrl (pkgName p))))
           ]
       pure (listToMaybe [go | Just go <- picks <> back <> web])
   forM_ (join chosen) $ \go -> put moreOpen False >> go
   when (respClicked popupResp) (put moreOpen False)
   where
-    queue action = uiIO (enqueue env False [(p, action)])
+    queue action = liftIO (enqueue env False [(p, action)])
     canUntag =
       (isJust (psTagCommit s) || psTarball s)
         && not (psCandidateUploaded s)
@@ -698,9 +751,9 @@ facts r p s =
     unless (null deps) $ field "Depends on" (T.intercalate ", " deps)
   where
     field :: Text -> Text -> NanoUI ()
-    field title value = rowWith (fillW . fixedH 28 . gap 0 . alignMid . tight) $ do
-      labelWith (tight . fixedW 160 . alignMid . ink palQuiet) title
-      labelWith (tight . alignMid . ink palMuted) (ellipsize 100 value)
+    field title value = rowWith (fillW . fixedH 28 . gap 0 . alignMiddle . tight) $ do
+      labelWith (tight . fixedW 160 . alignMiddle . ink palQuiet) title
+      labelWith (tight . alignMiddle . ink palMuted) (ellipsize 100 value)
 
 displayDir :: FilePath -> Text
 displayDir d = if d == "." then "The repository root" else T.replace "\\" "/" (T.pack d)
@@ -711,27 +764,27 @@ displayDir d = if d == "." then "The repository root" else T.replace "\\" "/" (T
 -- | One line on the work in hand, or on the last piece of work, and the log
 -- under it when open. Nothing shows until something has run.
 activity :: Frame -> NanoUI ()
-activity frame@Frame {vars = Vars {..}, ..} =
+activity frame@Frame {vars = Vars {..}, snap = Snapshot {..}, ..} =
   unless (null jobs) $ do
     separator
     surface (palRaised palette) (palRaised palette) 0 (fillW . tight) $
-      rowWith (fillW . fixedH 44 . padXY 20 0 . gap 10 . alignMid . tight) $ do
+      rowWith (fillW . fixedH 44 . padXY 20 0 . gap 10 . alignMiddle . tight) $ do
         case running of
           Just j -> do
-            spinnerWith alignMid 16
-            labelWith (tight . alignMid . ink palText) (describe j)
+            spinnerWith alignMiddle 16
+            labelWith (tight . alignMiddle . ink palText) (describe j)
             small palQuiet (elapsed (maybe 0 (now -) (jobStarted j)))
           Nothing -> forM_ (listToMaybe (reverse jobs)) $ \j -> do
             jobMark (jobStatus j)
-            labelWith (tight . alignMid . ink palText) (describe j)
+            labelWith (tight . alignMiddle . ink palText) (describe j)
             small palQuiet (outcome now j)
         unless (waiting == 0) $ small palQuiet (tshow waiting <> " more waiting")
         flex
         styled quiet $ do
           when (isJust running || waiting > 0) $
-            whenM (compactButton "Stop all") (uiIO (cancelAll env))
-          whenM (compactButton (if val logOpen then "Hide log" else "Show log")) (put logOpen (not (val logOpen)))
-    when (val logOpen) $ do
+            whenM (compactButton "Stop all") (liftIO (cancelAll env))
+          whenM (compactButton (if snapLogOpen then "Hide log" else "Show log")) (put logOpen (not snapLogOpen))
+    when snapLogOpen $ do
       separator
       rowWith (fillW . fixedH 300 . gap 0 . tight) $ do
         jobList frame
@@ -768,7 +821,7 @@ elapsed secs =
 jobMark :: JobStatus -> NanoUI ()
 jobMark = \case
   JobQueued -> icon 10 (palQuiet palette) iconDot
-  JobRunning -> spinnerWith alignMid 14
+  JobRunning -> spinnerWith alignMiddle 14
   JobSucceeded -> icon 16 (palSage palette) iconCheck
   JobFailed _ -> icon 16 (palCoral palette) iconCross
   JobCancelled _ -> icon 16 (palQuiet palette) iconCross
@@ -777,19 +830,19 @@ jobList :: Frame -> NanoUI ()
 jobList Frame {vars = Vars {..}, ..} =
   surface (palWell palette) (palWell palette) 0 (fixedW listW . fillH . tight) $
     columnWith (fillW . fillH . gap 0 . tight) $ do
-      rowWith (fillW . fixedH 40 . padXY 16 0 . alignMid . tight) $ do
-        labelWith (tight . alignMid . ink palMuted) (countOf (length jobs) "step")
+      rowWith (fillW . fixedH 40 . padXY 16 0 . alignMiddle . tight) $ do
+        labelWith (tight . alignMiddle . ink palMuted) (countOf (length jobs) "step")
         flex
         styled quiet $ disabledWhen (not (any (jobFinished . jobStatus) jobs)) $
-          whenM (compactButton "Clear finished") (uiIO (clearFinished env))
+          whenM (compactButton "Clear finished") (liftIO (clearFinished env))
       scrollWith (fillW . fillH . tight) $
         columnWith (fillW . gap 0 . tight) $
           forM_ (reverse jobs) $ \j -> withKey (jobId j) $
-            rowWith (fillW . fixedH 52 . gap 0 . alignMid . tight) $ do
+            rowWith (fillW . fixedH 52 . gap 0 . alignMiddle . tight) $ do
               clicked <- listRow (Just (jobId j) == fmap jobId job) (describeShort j) "" (Just (outcome now j, markColour (jobStatus j)))
-              when clicked $ uiIO (writeIORef (vcAutoJob cache) Nothing) >> put selectedJob (Just (jobId j))
+              when clicked $ liftIO (writeIORef (vcAutoJob cache) Nothing) >> put selectedJob (Just (jobId j))
               unless (jobFinished (jobStatus j)) $
-                styled quiet $ whenM (compactButton (if jobStatus j == JobRunning then "Stop" else "Skip")) (uiIO (cancelJob env (jobId j)))
+                styled quiet $ whenM (compactButton (if jobStatus j == JobRunning then "Stop" else "Skip")) (liftIO (cancelJob env (jobId j)))
               spacer (Fixed 8) Fit
   where
     describeShort j = jobName j <> ", " <> pkgName (jobPackage j)
@@ -802,19 +855,19 @@ jobList Frame {vars = Vars {..}, ..} =
 -- | The chosen job's output. It follows new lines until scrolled up, and
 -- only the lines in view are laid out, so a long cabal build stays cheap.
 logView :: Frame -> NanoUI ()
-logView Frame {vars = Vars {..}, ..} =
+logView Frame {vars = Vars {..}, snap = Snapshot {..}, ..} =
   columnWith (fillW . fillH . gap 0 . tight) $ do
-    rowWith (fillW . fixedH 40 . padXY 16 0 . gap 8 . alignMid . tight) $ do
-      labelWith (tight . alignMid . ink palMuted) (maybe "" describe job)
+    rowWith (fillW . fixedH 40 . padXY 16 0 . gap 8 . alignMiddle . tight) $ do
+      labelWith (tight . alignMiddle . ink palMuted) (maybe "" describe job)
       flex
       forM_ job $ \j -> styled quiet $ do
-        unless (val logSticky) $ whenM (compactButton "Follow") (put logSticky True)
-        whenM (compactButton "Copy") $ uiIO (void (ctxClipboardSet ctx (T.unlines (toList (jobLog j)))))
+        unless snapLogSticky $ whenM (compactButton "Follow") (put logSticky True)
+        whenM (compactButton "Copy") $ void (setClipboard (T.unlines (toList (jobLog j))))
     separator
     let logLines = maybe Seq.empty jobLog job
         n = Seq.length logLines
         jid = maybe (-1) jobId job
-        (seenJob, seen, widest0) = val logWidest
+        (seenJob, seen, widest0) = snapLogWidest
         widest
           | seenJob == jid && seen <= n = foldl' longer widest0 (Seq.drop seen logLines)
           | otherwise = foldl' longer "" logLines
@@ -822,32 +875,35 @@ logView Frame {vars = Vars {..}, ..} =
     -- Only the lines in view are laid out, so the content takes its width
     -- from the longest line of the whole log: otherwise the horizontal
     -- scrollbar would come and go with the lines on screen.
-    widestW <- uiIO (fst <$> ctxResolveMeasure ctx sizeSmall WeightNormal FontStyleNormal FontMono widest)
-    scrollWid <- withKey ("log" :: Text) nextId
-    metrics <- uiIO (getScrollMetrics ctx scrollWid)
-    offset <- uiIO (getScrollOffset2D ctx scrollWid)
-    let -- The viewport is clear of the horizontal scrollbar when there is one,
+    fmMono <- resolveFontUi sizeSmall WeightNormal FontStyleNormal FontMono
+    widestW <- lineWidthUi fmMono widest
+    mLogWid <- liftIO (readIORef (vcLogWid cache))
+    metrics <- maybe (pure Nothing) getScrollMetrics mLogWid
+    let offset = maybe (V2 0 0) scrollOffset metrics
+        -- The viewport is clear of the horizontal scrollbar when there is one,
         -- so only the column's own padding goes under the last line.
         viewH = maybe 200 (rectH . scrollViewport) metrics
         totalH = fromIntegral n * logRowH + 12
         maxOff = max 0 (totalH - viewH)
         curY = v2Y offset
-        userScrolled = abs (curY - val logPrevY) > 0.5
+        userScrolled = abs (curY - snapLogPrevY) > 0.5
         atBottom = maxOff <= 0 || curY >= maxOff - 8
-        sticky = if userScrolled then atBottom else val logSticky
+        sticky = if userScrolled then atBottom else snapLogSticky
         targetY = if sticky then maxOff else min maxOff curY
-    when (abs (targetY - curY) > 0.5) $ uiIO (setScrollOffset2D ctx scrollWid (V2 (v2X offset) targetY))
-    when (sticky /= val logSticky) (put logSticky sticky)
-    when (abs (targetY - val logPrevY) > 0.5) (put logPrevY targetY)
+    forM_ mLogWid $ \w ->
+      when (abs (targetY - curY) > 0.5) $ setScrollOffset w (V2 (v2X offset) targetY)
+    when (sticky /= snapLogSticky) (put logSticky sticky)
+    when (abs (targetY - snapLogPrevY) > 0.5) (put logPrevY targetY)
     let firstVis = max 0 (floor (targetY / logRowH) - 2)
         lastVis = min (n - 1) (ceiling ((targetY + viewH) / logRowH) + 2)
-    void $ withKey ("log" :: Text) $ scrollArea2D (fillW . fillH) $
+    ((), logResp) <- withKey ("log" :: Text) $ scroll2DWith' (fillW . fillH) $
       columnWith (padXY 16 6 . gap 0 . tight . minW (max 900 (widestW + 32))) $ do
         when (firstVis > 0) $ spacer Fit (Fixed (fromIntegral firstVis * logRowH))
         forM_ [firstVis .. lastVis] $ \i -> forM_ (Seq.lookup i logLines) $ \l ->
-          withKey i $ rowWith (tight . fixedH logRowH . alignMid) $
-            labelWith (tight . alignMid . fontMono . fontSize sizeSmall . fontColor (lineColour l)) (if T.null l then " " else expandTabs l)
+          withKey i $ rowWith (tight . fixedH logRowH . alignMiddle) $
+            labelWith (tight . alignMiddle . fontMono . fontSize sizeSmall . fontColor (lineColour l)) (if T.null l then " " else expandTabs l)
         when (lastVis < n - 1) $ spacer Fit (Fixed (fromIntegral (n - 1 - lastVis) * logRowH))
+    liftIO (writeIORef (vcLogWid cache) (Just (respId logResp)))
   where
     logRowH = 20
     expandTabs = T.replace "\t" "    "
@@ -872,19 +928,21 @@ lineColour l
 -- the body chose, if it chose anything this frame.
 dialogFor :: Maybe s -> (s -> Text) -> NanoUI () -> (s -> NanoUI (Maybe c)) -> NanoUI (Maybe (s, c))
 dialogFor subject title close body = do
-  (resp, chosen) <- modal (isJust subject) (maybe "" title subject) $
-    for subject $ \s -> fmap (s,) <$> body s
-  when (respClicked resp) close
+  let wasOpen = isJust subject
+  ((resp, chosen), stillOpen) <- withValue wasOpen $ \open ->
+    modal' open (maybe "" title subject) $
+      for subject $ \s -> fmap (s,) <$> body s
+  when (wasOpen && (not stillOpen || respClicked resp)) close
   pure (join (join chosen))
 
 dialogBody :: Layout -> Layout
-dialogBody l = l {layoutPadding = Padding 0 0 0 0}
+dialogBody = padAll 0
 
 data Choice = ChoiceCancel | ChoiceOk
 
 buttonsRow :: Text -> (Theme -> Theme) -> Bool -> NanoUI (Maybe Choice)
 buttonsRow okText okStyle okDisabled =
-  rowWith (fillW . gap 8 . alignMid . tight) $ do
+  rowWith (fillW . gap 8 . alignMiddle . tight) $ do
     flex
     cancel <- styled quiet (actionButton "Cancel")
     ok <- disabledWhen okDisabled (styled okStyle (actionButton okText))
@@ -894,27 +952,27 @@ note :: Text -> NanoUI ()
 note = labelWith (tight . fontSize sizeSmall . ink palQuiet)
 
 bumpDialog :: Frame -> NanoUI ()
-bumpDialog Frame {vars = Vars {..}, ..} = do
-  let subject = val bumpFor >>= \n -> find ((== n) . pkgName) packages
+bumpDialog Frame {vars = Vars {..}, snap = Snapshot {..}, ..} = do
+  let subject = snapBumpFor >>= \n -> find ((== n) . pkgName) packages
   chosen <- dialogFor subject (\p -> "Bump " <> pkgName p) (put bumpFor Nothing) $ \p ->
     columnWith (gap 14 . minW 480 . dialogBody) $ do
       labelWith (tight . ink palMuted) ("The version is " <> showVersion (pkgVersion p) <> ". Bump it to")
       let bumps = [minBound .. maxBound] :: [Bump]
           optionText b = showVersion (bumpVersion b (pkgVersion p)) <> "   " <> T.toLower (T.takeWhile (/= ' ') (bumpLabel b)) <> " change"
-      bind bumpChoice (radio (map optionText bumps))
-      bind bumpCommit (checkbox "Commit the .cabal file and changelog")
+      radio (map optionText bumps) bumpChoice
+      checkbox "Commit the .cabal file and changelog" bumpCommit
       note "The changelog gets an entry for the new version."
       separator
       buttonsRow "Bump version" primary False
   forM_ chosen $ \(p, c) -> do
     case c of
-      ChoiceOk -> uiIO (enqueue env False [(p, ActBump (toEnum (max 0 (min 3 (val bumpChoice)))) (val bumpCommit))])
+      ChoiceOk -> liftIO (enqueue env False [(p, ActBump (toEnum (max 0 (min 3 snapBumpChoice))) snapBumpCommit)])
       ChoiceCancel -> pure ()
     put bumpFor Nothing
 
 publishDialog :: Frame -> NanoUI ()
-publishDialog Frame {vars = Vars {..}, ..} = do
-  chosen <- dialogFor (val pending) pendingTitle (put pending Nothing) $ \pd ->
+publishDialog Frame {vars = Vars {..}, snap = Snapshot {..}, ..} = do
+  chosen <- dialogFor snapPending pendingTitle (put pending Nothing) $ \pd ->
     columnWith (gap 14 . minW 520 . dialogBody) $ do
       labelWith (tight . ink palMuted) $
         if stDryRun st
@@ -931,7 +989,7 @@ publishDialog Frame {vars = Vars {..}, ..} = do
       buttonsRow (pendingTitle pd) primary False
   forM_ chosen $ \(pd, c) -> do
     case c of
-      ChoiceOk -> uiIO (enqueue env False (pendingSteps pd))
+      ChoiceOk -> liftIO (enqueue env False (pendingSteps pd))
       ChoiceCancel -> pure ()
     put pending Nothing
   where
@@ -939,40 +997,40 @@ publishDialog Frame {vars = Vars {..}, ..} = do
     tagOf p = maybe "" (\r -> ", tagged " <> renderTag (cfgTagFormat (repoConfig r)) p) repo
 
 loginDialog :: Frame -> NanoUI ()
-loginDialog Frame {vars = Vars {..}, ..} = do
-  chosen <- dialogFor (if val loginOpen then Just () else Nothing) (const "Log in to Hackage") (put loginOpen False) $ \() ->
+loginDialog Frame {vars = Vars {..}, snap = Snapshot {..}, ..} = do
+  chosen <- dialogFor (if snapLoginOpen then Just () else Nothing) (const "Log in to Hackage") (put loginOpen False) $ \() ->
     columnWith (gap 14 . minW 480 . dialogBody) $ do
       let fromConfig = case stCabalLogin st of
             Just kind -> "Use cabal's config (it has " <> kind <> ")"
             Nothing -> "Use cabal's config (it has no login)"
-      bind loginMode (radio [fromConfig, "Username and password", "API token"])
-      scope $ case val loginMode of
+      radio [fromConfig, "Username and password", "API token"] loginMode
+      scope $ case snapLoginMode of
         1 -> do
-          bind loginUser (textInputConfigured defaultTextInputConfig {ticPlaceholder = "Username", ticLayout = fillW (ticLayout defaultTextInputConfig)})
-          bind loginPass (textInputConfigured defaultTextInputConfig {ticPlaceholder = "Password", ticPassword = True, ticLayout = fillW (ticLayout defaultTextInputConfig)})
+          textInputConfigured defaultTextInputConfig {ticPlaceholder = "Username", ticLayout = fillW} loginUser
+          textInputConfigured defaultTextInputConfig {ticPlaceholder = "Password", ticPassword = True, ticLayout = fillW} loginPass
         2 ->
-          bind loginToken (textInputConfigured defaultTextInputConfig {ticPlaceholder = "API token", ticPassword = True, ticLayout = fillW (ticLayout defaultTextInputConfig)})
+          textInputConfigured defaultTextInputConfig {ticPlaceholder = "API token", ticPassword = True, ticLayout = fillW} loginToken
         _ -> pure ()
       let keyring = envKeyring env
-      when (keyring && val loginMode /= 0) $
-        bind loginRemember (checkbox ("Remember it in " <> keyringName))
+      when (keyring && snapLoginMode /= 0) $
+        checkbox ("Remember it in " <> keyringName) loginRemember
       note $
         if
-          | keyring && val loginMode /= 0 && val loginRemember -> "Saved in " <> keyringName <> ", for the next time cabalist starts."
+          | keyring && snapLoginMode /= 0 && snapLoginRemember -> "Saved in " <> keyringName <> ", for the next time cabalist starts."
           | keyring && stLoginSaved st -> "The login saved in " <> keyringName <> " will be removed."
-          | val loginMode == 0 -> "cabal reads its config for each upload."
+          | snapLoginMode == 0 -> "cabal reads its config for each upload."
           | otherwise -> "Kept in memory until cabalist closes."
       separator
       buttonsRow "Use this login" primary (not complete)
   forM_ chosen $ \((), c) -> do
     case c of
-      ChoiceOk -> uiIO (setCredentials env creds (val loginRemember))
+      ChoiceOk -> liftIO (setCredentials env creds snapLoginRemember)
       ChoiceCancel -> pure ()
     put loginOpen False
   where
-    creds = case val loginMode of
-      1 -> UserPassword (T.strip (val loginUser)) (val loginPass)
-      2 -> ApiToken (T.strip (val loginToken))
+    creds = case snapLoginMode of
+      1 -> UserPassword (T.strip snapLoginUser) snapLoginPass
+      2 -> ApiToken (T.strip snapLoginToken)
       _ -> FromCabalConfig
     complete = case creds of
       UserPassword u pw -> not (T.null u) && not (T.null pw)
@@ -980,52 +1038,52 @@ loginDialog Frame {vars = Vars {..}, ..} = do
       FromCabalConfig -> True
 
 settingsDialog :: Frame -> NanoUI ()
-settingsDialog Frame {vars = Vars {..}, ..} = do
-  chosen <- dialogFor (if val settingsOpen then Just () else Nothing) (const "Settings") (put settingsOpen False) $ \() ->
+settingsDialog Frame {vars = Vars {..}, snap = Snapshot {..}, ..} = do
+  chosen <- dialogFor (if snapSettingsOpen then Just () else Nothing) (const "Settings") (put settingsOpen False) $ \() ->
     columnWith (gap 18 . minW 540 . dialogBody) $ do
       forM_ repo $ \r -> section "Tags" $ do
-        rowWith (fillW . gap 8 . alignMid . tight) $ do
-          bind formatDraft (textInputConfigured defaultTextInputConfig {ticLayout = (fixedH 34 . fillW) (ticLayout defaultTextInputConfig)})
-          let presetIx = fromMaybe 0 (findIndex (== val formatDraft) tagFormats)
-          picked <- selectWith (fixedW 200) tagFormats presetIx
+        rowWith (fillW . gap 8 . alignMiddle . tight) $ do
+          textInputConfigured defaultTextInputConfig {ticLayout = fixedH 34 . fillW} formatDraft
+          let presetIx = fromMaybe 0 (findIndex (== snapFormatDraft) tagFormats)
+          (_, picked) <- withValue presetIx (selectWith (fixedW 200) tagFormats)
           when (picked /= presetIx) $ put formatDraft (tagFormats !! picked)
         note $
           if valid
             then
-              maybe "" (\p -> "Tags look like " <> renderTag (val formatDraft) p <> ".") current
-                <> (if length (repoPackages r) > 1 && not ("{name}" `T.isInfixOf` val formatDraft) then " Include {name}: the packages would share tags." else "")
+              maybe "" (\p -> "Tags look like " <> renderTag snapFormatDraft p <> ".") current
+                <> (if length (repoPackages r) > 1 && not ("{name}" `T.isInfixOf` snapFormatDraft) then " Include {name}: the packages would share tags." else "")
             else "Tags need {version}, and can't hold spaces or ~^:?*[\\"
-        rowWith (fillW . gap 8 . alignMid . tight) $ do
-          labelWith (tight . alignMid . ink palMuted) "Push them to"
-          bind remoteDraft (textInputConfigured defaultTextInputConfig {ticLayout = (fixedW 200 . fixedH 34) (ticLayout defaultTextInputConfig)})
+        rowWith (fillW . gap 8 . alignMiddle . tight) $ do
+          labelWith (tight . alignMiddle . ink palMuted) "Push them to"
+          textInputConfigured defaultTextInputConfig {ticLayout = fixedW 200 . fixedH 34} remoteDraft
       section "Building" $ do
-        bind hlintDraft (checkbox "Run hlint on the release")
-        bind buildDraft (checkbox "Build the tarball after making it")
-        bind siblingsDraft (checkbox "Build against this repository's own dependencies")
-        bind dryRunDraft (checkbox "Dry run: log uploads and pushes instead of doing them")
+        checkbox "Run hlint on the release" hlintDraft
+        checkbox "Build the tarball after making it" buildDraft
+        checkbox "Build against this repository's own dependencies" siblingsDraft
+        checkbox "Dry run: log uploads and pushes instead of doing them" dryRunDraft
       section "Display" $
-        rowWith (fillW . gap 8 . alignMid . tight) $ do
-          labelWith (tight . alignMid . ink palMuted) "Scale the window's contents"
-          bind scaleDraft (selectWith (fixedW 200) (map snd uiScales))
+        rowWith (fillW . gap 8 . alignMiddle . tight) $ do
+          labelWith (tight . alignMiddle . ink palMuted) "Scale the window's contents"
+          selectWith (fixedW 200) (map snd uiScales) scaleDraft
       columnWith (fillW . gap 12 . tight) $ do
         note ("cabal " <> maybe "not found" (showVersion . snd) (stCabal st) <> ". Tag settings are saved in .cabalist/config; the rest apply to every repository.")
         separator
-        buttonsRow "Save" primary (isJust repo && (not valid || T.null (T.strip (val remoteDraft))))
+        buttonsRow "Save" primary (isJust repo && (not valid || T.null (T.strip snapRemoteDraft)))
   forM_ chosen $ \((), c) -> do
     case c of
-      ChoiceOk -> uiIO $ do
-        forM_ repo $ \r -> saveSettings env (repoConfig r) {cfgTagFormat = T.strip (val formatDraft), cfgRemote = T.strip (val remoteDraft)}
+      ChoiceOk -> liftIO $ do
+        forM_ repo $ \r -> saveSettings env (repoConfig r) {cfgTagFormat = T.strip snapFormatDraft, cfgRemote = T.strip snapRemoteDraft}
         saveUserSettings
           env
           UserSettings
-            { usOptions = (stOptions st) {optHlint = val hlintDraft, optBuild = val buildDraft, optSiblings = val siblingsDraft}
-            , usDryRun = val dryRunDraft
-            , usUiScale = maybe 1 fst (listToMaybe (drop (val scaleDraft) uiScales))
+            { usOptions = (stOptions st) {optHlint = snapHlintDraft, optBuild = snapBuildDraft, optSiblings = snapSiblingsDraft}
+            , usDryRun = snapDryRunDraft
+            , usUiScale = maybe 1 fst (listToMaybe (drop snapScaleDraft uiScales))
             }
       _ -> pure ()
     put settingsOpen False
   where
-    valid = validTagFormat (T.strip (val formatDraft))
+    valid = validTagFormat (T.strip snapFormatDraft)
     section title body = columnWith (fillW . gap 10 . tight) $ do
       labelWith (tight . fontSemiBold . ink palText) title
       body
@@ -1033,34 +1091,23 @@ settingsDialog Frame {vars = Vars {..}, ..} = do
 --------------------------------------------------------------------------------
 -- Keyboard
 
--- | Escape closes a dialog or the menu; Ctrl+R refreshes; up and down move
--- through the packages while no text field has the keys.
+-- | Ctrl+R refreshes; up and down move through the packages while no modal
+-- is open and no text field has the keys. Escape is handled directly by open
+-- dialogs and the More popup.
 keyboardShortcuts :: Frame -> NanoUI ()
 keyboardShortcuts frame@Frame {vars = Vars {..}, ..} = do
-  editing <- uiIO (textFieldActive ctx)
-  when (pressed KeyEscape) $ do
-    put bumpFor Nothing
-    put pending Nothing
-    put loginOpen False
-    put settingsOpen False
-    put moreOpen False
-  when (ctrlR && not anyModal) $ uiIO (refresh frame)
-  unless (editing || anyModal) $ do
-    let names = map pkgName packages
-        ix = maybe 0 (\p -> fromMaybe 0 (findIndex (== pkgName p) names)) current
-        move d = forM_ (listToMaybe (drop (ix + d) names)) (put selected . Just)
-    when (pressed KeyDown) (move 1)
-    when (pressed KeyUp && ix > 0) (move (-1))
-  where
-    pressed key = inputKeysElem key (inputKeys inp)
-    -- Ctrl+R arrives as the letter or as its control character, 18.
-    ctrlR = modCtrl (inputModifiers inp) && T.any (`elem` ['r', 'R', chr 18]) (inputChars inp)
+  whenM (shortcut (K.ctrl <> K.key 'r')) $ liftIO (refresh frame)
+  let names = map pkgName packages
+      ix = maybe 0 (\p -> fromMaybe 0 (findIndex (== pkgName p) names)) current
+      move d = forM_ (listToMaybe (drop (ix + d) names)) (put selected . Just)
+  whenM (keyPressed KeyDown) (move 1)
+  whenM (keyPressed KeyUp) (when (ix > 0) (move (-1)))
 
 --------------------------------------------------------------------------------
 -- Small helpers
 
 small :: (Palette -> Color) -> Text -> NanoUI ()
-small colour = labelWith (alignMid . tight . fontSize sizeSmall . ink colour)
+small colour = labelWith (alignMiddle . tight . fontSize sizeSmall . ink colour)
 
 countOf :: Int -> Text -> Text
 countOf k noun = tshow k <> " " <> noun <> (if k == 1 then "" else "s")

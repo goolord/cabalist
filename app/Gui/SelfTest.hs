@@ -26,10 +26,11 @@ import Cabalist.Package (Package (..))
 import Cabalist.Release (Options (..))
 import Gui.State
 import Gui.View (ViewCache, appView, newViewCache)
-import NanoUI (Color, Input (..), Key (..), Rect (..), V2 (..), emptyInput, inputKeysFromList)
+import NanoUI (Color, Input (..), Key (..), Rect (..), V2 (..), WindowMode (..), WindowSettings (..))
+import NanoUI.Backend (emptyInput)
 import NanoUI.Backend.Sdl (SdlOptions (..), saveScreenshot, sdlDrawFrame, withSdl)
 import NanoUI.Testing (collectOverlayTextSpans, collectTextSpans, newPixelContext, withTheme)
-import NanoUI.Testing.Harness (clickPos, findExact, hasText, requireSpan)
+import NanoUI.Testing.Harness (clickPos, findExact, hasText, keyInp, requireSpan)
 import System.Directory
 import System.Exit (ExitCode (..), exitSuccess, exitWith)
 import System.FilePath (takeDirectory, (</>))
@@ -105,8 +106,9 @@ data Headless = Headless
 headless :: SdlOptions -> Env -> ViewCache -> (Headless -> IO a) -> IO a
 headless opts env cache k = do
   ctx0 <- newPixelContext >>= \c -> maybe (pure c) (withTheme c) (sdlAppTheme opts)
-  withSdl opts {sdlWindowHidden = True, sdlWindowResizable = False} ctx0 $ \ctx sdlEnv -> do
-    let base = emptyInput {inputWindowSize = sdlWindowSize opts, inputMousePos = V2 (-1) (-1)}
+  let ws = (sdlWindowSettings opts) {wsMode = Hidden, wsResizable = False}
+  withSdl opts {sdlWindowSettings = ws} ctx0 $ \ctx sdlEnv -> do
+    let base = emptyInput {inputWindowSize = wsSize ws, inputMousePos = V2 (-1) (-1)}
         frame forceFull i = void (sdlDrawFrame ctx (appView env cache) sdlEnv i forceFull)
         save inp path = do
           replicateM_ 2 (frame False inp)
@@ -190,7 +192,7 @@ selfTestSteps opts dir = do
           target <- requireSpan ("no " <> what <> " on screen") hit
           clickPos frame base target
           settle
-        press key = frame base {inputKeys = inputKeysFromList [key]} >> settle
+        press key = frame (keyInp key base) >> settle
         -- Frames keep running while jobs do, as the real event loop would.
         waitForJobs = getMonotonicTime >>= \start ->
           let go = do

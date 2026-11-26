@@ -39,9 +39,11 @@ import Data.Char (ord)
 import Data.Maybe (isNothing, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Data.Traversable (for)
 import NanoUI
-import NanoUI.Testing (UiCursorKind (..))
+import NanoUI.Backend (colorToWord32, mix64)
+import NanoUI.Widgets.Custom (CustomWidgetSpec (..), customWidget, defaultCustomWidgetSpec, runCanvasFor)
 
 data Palette = Palette
   { palGround :: !Color
@@ -107,13 +109,15 @@ sizeDisplay = 30
 
 appTheme :: Theme
 appTheme =
-  Theme
+  defaultTheme
     { themeWindow = palGround p
+    , themePage = Nothing
     , themePanel = style (palRaised p) (palLine p) (palHover p) (palPressed p) 8
     , -- Dialogs and drop-downs share the raised surface: nano-ui fills padded
       -- containers with the panel colour, which would otherwise show as a box
       -- inside the dialog.
       themeFloatingWindow = style (palRaised p) (palBorder p) (palRaised p) (palRaised p) 10
+    , themePopup = style (palRaised p) (palBorder p) (palRaised p) (palRaised p) 10
     , themeButton = style (palControl p) (palControl p) (palHover p) (palPressed p) 6
     , themeInput = style (palWell p) (palBorder p) (palWell p) (palWell p) 6
     , themeSeparator = palLine p
@@ -124,6 +128,9 @@ appTheme =
     , themeYellow = palAmber p
     , themeGreen = palSage p
     , themePurple = palPurple p
+    , themeSuccess = palSage p
+    , themeWarning = palAmber p
+    , themeDanger = palCoral p
     , themeOverlayDim = colorRGBA 0 0 0 150
     , themeOnAccent = colorRGBA 255 255 255 255
     , themeSelection = let c = palPurpleInk p in colorRGBA (colorR c) (colorG c) (colorB c) 70
@@ -145,6 +152,7 @@ appTheme =
         , styleCornerRadius = radius
         , styleHoverBg = hover
         , styleActiveBg = active
+        , styleBorderSides = 15
         }
 
 ink :: (Palette -> Color) -> Layout -> Layout
@@ -170,7 +178,7 @@ sizedButton sidePad h txt = respClicked <$> sizedButton' sidePad h txt
 sizedButton' :: Float -> Float -> Text -> NanoUI Response
 sizedButton' sidePad h txt = do
   fm <- uiFontMetrics
-  buttonWith' (fixedWH (fromIntegral (ceiling (lineWidth fm txt + sidePad) :: Int)) h . alignMid) txt
+  buttonWith' (fixedWH (fromIntegral (ceiling (lineWidth fm txt + sidePad) :: Int)) h . alignMiddle) txt
 
 -- | 'actionButton' with its response, for a button that anchors a menu.
 actionButton' :: Text -> NanoUI Response
@@ -186,9 +194,9 @@ disclosure open txt = do
   (resp, ()) <-
     customWidget
       defaultCustomWidgetSpec
-        { widgetLayout = (fixedWH w 30 . alignMid) defaultLayout
+        { widgetLayout = fixedWH w 30 . alignMiddle
         , widgetContent = drawKey txt [] [if open then 1 else 0]
-        , widgetDraw = \dc r -> runCanvas $ do
+        , widgetDraw = \dc r -> runCanvasFor dc $ do
             let c = if cdcHovered dc then palText palette else palMuted palette
                 cy = rectY r + rectH r / 2
                 tx = rectX r + lineWidth (cdcFont dc) txt + 8
@@ -197,7 +205,7 @@ disclosure open txt = do
             if open
               then chevron (V2 tx (cy - 2)) (V2 (tx + 4) (cy + 2)) >> chevron (V2 (tx + 4) (cy + 2)) (V2 (tx + 8) (cy - 2))
               else chevron (V2 (tx + 2) (cy - 4)) (V2 (tx + 6) cy) >> chevron (V2 (tx + 6) cy) (V2 (tx + 2) (cy + 4))
-        , widgetCursor = Just (const UiCursorPointer)
+        , widgetCursor = Just (\_ _ _ -> UiCursorPointer)
         }
   pure (respClicked resp)
 
@@ -208,11 +216,11 @@ surface bg border radius f =
 
 -- | A one-colour icon, @size@ px square, centred in its row.
 icon :: Float -> Color -> Svg -> NanoUI ()
-icon size color = svgIconWith (fixedWH size size . alignMid . fontColor color)
+icon size color = svgIconWith (fixedWH size size . alignMiddle . fontColor color)
 
 svg :: Text -> Svg
 svg body =
-  either (error . ("Gui.Style: bad icon: " <>)) id . parseSvg $
+  either (error . ("Gui.Style: bad icon: " <>)) id . parseSvg . TE.encodeUtf8 $
     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">"
       <> body
       <> "</svg>"
@@ -256,14 +264,14 @@ releaseTrack stops at current = do
             mapM_ (tooltip dotResp) does
             mapM_ (tooltip nameResp) does
             pure (respClicked dotResp || respClicked nameResp)
-    share i l = l {layoutWidth = Grow (if i == n - 1 then 0.5 else 1)}
+    share i = growW (if i == n - 1 then 0.5 else 1)
     stopDot i =
       fst
         <$> customWidget
           defaultCustomWidgetSpec
-            { widgetLayout = (fillW . fixedH 24) defaultLayout
+            { widgetLayout = fillW . fixedH 24
             , widgetContent = drawKey "" [current] [fromIntegral at, fromIntegral i, fromIntegral n]
-            , widgetDraw = \dc r -> runCanvas $ do
+            , widgetDraw = \dc r -> runCanvasFor dc $ do
                 let cx = rectX r + inset
                     cy = rectY r + rectH r / 2
                 -- The line to the next stop, lit once that stop has been
@@ -277,13 +285,13 @@ releaseTrack stops at current = do
                   then drawCircle (V2 cx cy) 6 (dotColour i)
                   else drawStrokeCircle (V2 cx cy) 6 1.5 (palQuiet palette)
                 when (cdcHovered dc) $ drawStrokeCircle (V2 cx cy) 10 1.5 (dotColour i)
-            , widgetCursor = Just (const UiCursorPointer)
+            , widgetCursor = Just (\_ _ _ -> UiCursorPointer)
             }
     stopLabel i txt = do
       fm <- uiFontMetrics
       styled quiet $
         buttonWith'
-          (fixedWH (lineWidth fm txt + 16) 26 . alignStart . alignMid . fontColor (if i == at then palText palette else palQuiet palette))
+          (fixedWH (lineWidth fm txt + 16) 26 . alignStart . alignMiddle . fontColor (if i == at then palText palette else palQuiet palette))
           txt
     -- The dot sits a ring's width in from the cell's edge, so the ring the
     -- pointer draws around it is not clipped away.

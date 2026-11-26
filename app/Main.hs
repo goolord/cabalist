@@ -14,7 +14,7 @@ import Gui.SelfTest (screenshot, selfTest)
 import Gui.State (AppState (..), lastRepo, newEnv, readState, userSettingsFile)
 import Gui.Style (appTheme)
 import Gui.View (appView, newViewCache)
-import NanoUI (Size (..))
+import NanoUI (Size (..), WindowSettings (..), defaultWindowSettings)
 import NanoUI.Backend.Sdl (NanoUIFont (..), SdlOptions (..), defaultSdlOptions, runSdlApp)
 import System.Directory (doesDirectoryExist, getCurrentDirectory)
 import System.Environment (getArgs)
@@ -24,8 +24,7 @@ import System.IO (BufferMode (..), hPutStrLn, hSetBuffering, hSetEncoding, stder
 windowOptions :: SdlOptions
 windowOptions =
   defaultSdlOptions
-    { sdlWindowTitle = "cabalist"
-    , sdlWindowSize = Size 1500 1000
+    { sdlWindowSettings = defaultWindowSettings {wsTitle = "cabalist", wsSize = Size 1500 1000}
     , sdlAppTheme = Just appTheme
     , sdlAppFont = FontSearch ["SegUIVar", "Segoe UI", "Inter", "Cantarell", "Helvetica Neue"]
     , sdlAppMonoFont = FontSearch ["Cascadia Mono", "Consolas", "JetBrains Mono", "DejaVu Sans Mono", "Menlo"]
