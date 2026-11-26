@@ -19,7 +19,6 @@ module Gui.Style
   , actionButton
   , actionButton'
   , compactButton
-  , disclosure
     -- * Surfaces
   , surface
     -- * Icons
@@ -183,31 +182,6 @@ sizedButton' sidePad h txt = do
 -- | 'actionButton' with its response, for a button that anchors a menu.
 actionButton' :: Text -> NanoUI Response
 actionButton' = sizedButton' 36 36
-
--- | A line of text that opens and closes what follows it, with a chevron
--- that points down while it is open. Its text starts at the column's edge,
--- where a button's would be inset.
-disclosure :: Bool -> Text -> NanoUI Bool
-disclosure open txt = do
-  fm <- uiFontMetrics
-  let w = lineWidth fm txt + 22
-  (resp, ()) <-
-    customWidget
-      defaultCustomWidgetSpec
-        { widgetLayout = fixedWH w 30 . alignMiddle
-        , widgetContent = drawKey txt [] [if open then 1 else 0]
-        , widgetDraw = \dc r -> runCanvasFor dc $ do
-            let c = if cdcHovered dc then palText palette else palMuted palette
-                cy = rectY r + rectH r / 2
-                tx = rectX r + lineWidth (cdcFont dc) txt + 8
-                chevron (V2 ax ay) (V2 bx by) = drawStroke (V2 ax ay) (V2 bx by) 1.5 c
-            drawText (V2 (rectX r) cy) AlignStart AlignMiddle txt c
-            if open
-              then chevron (V2 tx (cy - 2)) (V2 (tx + 4) (cy + 2)) >> chevron (V2 (tx + 4) (cy + 2)) (V2 (tx + 8) (cy - 2))
-              else chevron (V2 (tx + 2) (cy - 4)) (V2 (tx + 6) cy) >> chevron (V2 (tx + 6) cy) (V2 (tx + 2) (cy + 4))
-        , widgetCursor = Just (\_ _ _ -> UiCursorPointer)
-        }
-  pure (respClicked resp)
 
 -- | A panel in its own colours.
 surface :: Color -> Color -> Float -> (Layout -> Layout) -> NanoUI a -> NanoUI a
