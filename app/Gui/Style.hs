@@ -445,28 +445,25 @@ releaseTrack pal stops at current = do
                     cy = rectY r + rectH r / 2
                     hovered = interactive && (lit || cdcHovered dc)
                 when (i < n - 1) $
-                  drawRect (Rect (cx + 12.5) (cy - 1) (max 0 (rectW r - dotCenter - 12.5)) 2) (lineInto (i + 1))
+                  drawRect (Rect (cx + 12) (cy - 1) (max 0 (rectW r - dotCenter - 12)) 2) (lineInto (i + 1))
                 when (i > 0) $
-                  drawRect (Rect (rectX r) (cy - 1) (max 0 (dotCenter - 12.5)) 2) (lineInto i)
-                -- Active stop halo
-                when (i == at) $
-                  drawCircle (V2 cx cy) 13 (withAlpha current (if palIsDark pal then 0.18 else 0.14))
-                -- Dot body by state
+                  drawRect (Rect (rectX r) (cy - 1) (max 0 (dotCenter - 12)) 2) (lineInto i)
+                -- Dot body by state: done (sage + check), current (clean solid
+                -- disc matching the primary button), upcoming (open ring).
                 if
                   | i < at -> do
-                      drawCircle (V2 cx cy) 8.2 (palSage pal)
+                      drawCircle (V2 cx cy) 8 (palSage pal)
                       let tickCol = if palIsDark pal then palWell pal else colorRGBA 255 255 255 255
-                      drawStrokeAA (V2 (cx - 3.3) (cy + 0.2)) (V2 (cx - 0.8) (cy + 2.9)) 1.85 tickCol
-                      drawStrokeAA (V2 (cx - 0.8) (cy + 2.9)) (V2 (cx + 3.6) (cy - 2.7)) 1.85 tickCol
-                  | i == at -> do
-                      drawCircle (V2 cx cy) 8.2 current
-                      drawCircle (V2 cx cy) 2.8 (if palIsDark pal then palGround pal else colorRGBA 255 255 255 255)
+                      drawStrokeAA (V2 (cx - 3.2) (cy + 0.2)) (V2 (cx - 0.8) (cy + 2.8)) 1.85 tickCol
+                      drawStrokeAA (V2 (cx - 0.8) (cy + 2.8)) (V2 (cx + 3.5) (cy - 2.6)) 1.85 tickCol
+                  | i == at ->
+                      drawCircle (V2 cx cy) 8 current
                   | otherwise -> do
-                      drawCircle (V2 cx cy) 7.7 (palGround pal)
-                      drawStrokeCircle (V2 cx cy) 7.7 1.5 (palBorder pal)
+                      drawCircle (V2 cx cy) 7.5 (palGround pal)
+                      drawStrokeCircle (V2 cx cy) 7.5 1.5 (palBorder pal)
                 -- Hover ring for interactive stops
                 when hovered $
-                  drawStrokeCircle (V2 cx cy) 12 (1.5) (dotColour i)
+                  drawStrokeCircle (V2 cx cy) 11.5 1.5 (dotColour i)
             , widgetCursor = if interactive then Just (\_ _ _ -> UiCursorPointer) else Nothing
             }
     stopLabel i name sub interactive lit = do

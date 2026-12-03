@@ -225,7 +225,7 @@ selfTestSteps opts dir = do
                 st <- readState env
                 t <- getMonotonicTime
                 let busy = any (not . jobFinished . jobStatus) (toList (stJobs st))
-                if busy && t - start < 600 then threadDelay 100000 >> go else pure st
+                if busy && t - start < 600 then threadDelay 100000 >> go else settle >> pure st
            in go
 
     settle
