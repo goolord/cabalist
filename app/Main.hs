@@ -24,11 +24,17 @@ import System.IO (BufferMode (..), hPutStrLn, hSetBuffering, hSetEncoding, stder
 windowOptions :: SdlOptions
 windowOptions =
   defaultSdlOptions
-    { sdlWindowSettings = defaultWindowSettings {wsTitle = "cabalist", wsSize = Size 1500 1000}
+    { sdlWindowSettings =
+        defaultWindowSettings
+          { wsTitle = "cabalist"
+          , wsSize = Size 1500 1000
+          , wsMinSize = Just (Size 860 560)
+          , wsExitOnCloseRequest = False
+          }
     , sdlAppTheme = Just appTheme
     , sdlAppFont = FontSearch ["SegUIVar", "Segoe UI", "Inter", "Cantarell", "Helvetica Neue"]
     , sdlAppMonoFont = FontSearch ["Cascadia Mono", "Consolas", "JetBrains Mono", "DejaVu Sans Mono", "Menlo"]
-    , sdlAppFontSize = 17
+    , sdlAppFontSize = 16
     }
 
 main :: IO ()

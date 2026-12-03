@@ -26,10 +26,13 @@ module Gui.State
   , refreshRepo
   , refreshHackage
   , enqueue
+  , retryJob
   , cancelJob
   , cancelAll
   , clearFinished
   , saveSettings
+  , ThemeMode (..)
+  , themeModes
   , UserSettings (..)
   , userSettingsFile
   , saveUserSettings
@@ -172,6 +175,8 @@ data AppState = AppState
   -- ^ How steps build: hlint, the pristine build, sibling packages.
   , stUiScale :: !Float
   -- ^ The zoom of the whole window; zero follows the display's scaling.
+  , stTheme :: !ThemeMode
+  -- ^ Dark, light, or following the OS appearance.
   }
 
 data Env = Env
@@ -223,6 +228,7 @@ newEnv file dryRunFlag = do
           , stDryRun = dryRun
           , stOptions = usOptions saved
           , stUiScale = usUiScale saved
+          , stTheme = usTheme saved
           }
       <*> newIORef (pure ())
       <*> newChan
@@ -397,16 +403,31 @@ saveSettings env cfg = do
 --------------------------------------------------------------------------------
 -- Build settings
 
+-- | Appearance preference persisted across sessions.
+data ThemeMode
+  = ThemeDark
+  | ThemeLight
+  | ThemeSystem
+  deriving (Eq, Show, Enum, Bounded)
+
+themeModes :: [(ThemeMode, Text)]
+themeModes =
+  [ (ThemeDark, "Dark")
+  , (ThemeLight, "Light")
+  , (ThemeSystem, "Follow the system")
+  ]
+
 -- | The settings kept for the user across repositories.
 data UserSettings = UserSettings
   { usOptions :: !Options
   , usDryRun :: !Bool
   , usUiScale :: !Float
   -- ^ Zero follows the display's scaling.
+  , usTheme :: !ThemeMode
   }
 
 defaultUserSettings :: UserSettings
-defaultUserSettings = UserSettings defaultOptions False 0
+defaultUserSettings = UserSettings defaultOptions False 0 ThemeDark
 
 -- | The UI scales the settings offer, with their labels.
 uiScales :: [(Float, Text)]
@@ -430,10 +451,16 @@ loadUserSettings file = do
         ("siblings", flag -> Just b) -> us {usOptions = (usOptions us) {optSiblings = b}}
         ("dry-run", flag -> Just b) -> us {usDryRun = b}
         ("ui-scale", readMaybe . T.unpack -> Just s) | s >= 0 && s <= 4 -> us {usUiScale = s}
+        ("theme", themeVal -> Just tm) -> us {usTheme = tm}
         _ -> us
     flag = \case
       "true" -> Just True
       "false" -> Just False
+      _ -> Nothing
+    themeVal = \case
+      "dark" -> Just ThemeDark
+      "light" -> Just ThemeLight
+      "system" -> Just ThemeSystem
       _ -> Nothing
 
 -- | Use these user settings, and save them. A dry run forced by
@@ -447,6 +474,7 @@ saveUserSettings env us = do
       { stOptions = (stOptions s) {optHlint = optHlint opts, optBuild = optBuild opts, optSiblings = optSiblings opts}
       , stDryRun = dry
       , stUiScale = usUiScale us
+      , stTheme = usTheme us
       }
   forM_ (envSettingsFile env) $ \file -> do
     savedDry <-
@@ -462,9 +490,14 @@ saveUserSettings env us = do
         , "siblings: " <> bool (optSiblings opts)
         , "dry-run: " <> bool savedDry
         , "ui-scale: " <> tshow (usUiScale us)
+        , "theme: " <> themeName (usTheme us)
         ]
   where
     bool b = if b then "true" else "false"
+    themeName = \case
+      ThemeDark -> "dark"
+      ThemeLight -> "light"
+      ThemeSystem -> "system"
 
 -- | Use a login, and save it in the keyring or forget the saved one. The
 -- keyring is asked in the background: it can show a dialog of its own.
@@ -511,6 +544,10 @@ enqueue env force steps = unless (null steps) $ do
         )
   notify env
   mapM_ (writeChan (envQueue env)) ids
+
+-- | Queue a finished or failed job again with its original force setting.
+retryJob :: Env -> Job -> IO ()
+retryJob env j = enqueue env (optForce (jobOptions j)) [(jobPackage j, jobAction j)]
 
 updateJob :: Env -> Int -> (Job -> Job) -> IO ()
 updateJob env jid f = modifyState env $ \s -> s {stJobs = fmap (\j -> if jobId j == jid then f j else j) (stJobs s)}

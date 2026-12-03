@@ -12,18 +12,21 @@ module Gui.SelfTest
   )
 where
 
+import Cabalist.Hackage (HackageInfo (..))
+import Cabalist.Package (Package (..))
+import Cabalist.Process (nullLogger, runLogged_)
+import Cabalist.Release (Options (..))
+import Cabalist.Status (PkgStatus (..))
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, catch, displayException, fromException)
 import Control.Monad (replicateM_, unless, void, when)
 import Data.Foldable (toList)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
-import Cabalist.Process (nullLogger, runLogged_)
 import GHC.Clock (getMonotonicTime)
-import Cabalist.Package (Package (..))
-import Cabalist.Release (Options (..))
 import Gui.State
 import Gui.View (ViewCache, appView, newViewCache)
 import NanoUI (Color, Input (..), Key (..), Rect (..), V2 (..), WindowMode (..), WindowSettings (..))
@@ -93,6 +96,28 @@ waitForRepo env = getMonotonicTime >>= go
       if ready || failed || now - start > 120
         then pure st
         else threadDelay 50000 >> go start
+
+-- | The throwaway demo packages do not exist on Hackage; if the machine is
+-- offline or behind a proxy, treat HackageUnreachable as absent so the
+-- headless UI self-test still exercises sibling builds and dialogs.
+markOfflineAbsent :: Env -> IO ()
+markOfflineAbsent env =
+  modifyState env $ \s ->
+    s
+      { stRepo =
+          fmap
+            ( \r ->
+                r
+                  { repoHackage = Map.map offlineAbsent (repoHackage r)
+                  , repoStatus = Map.map (\ps -> ps {psHackage = offlineAbsent (psHackage ps)}) (repoStatus r)
+                  }
+            )
+            (stRepo s)
+      }
+  where
+    offlineAbsent = \case
+      HackageUnreachable _ -> HackageAbsent
+      other -> other
 
 data Headless = Headless
   { hFrame :: Input -> IO ()
@@ -208,7 +233,7 @@ selfTestSteps opts dir = do
     settle
     case stRepo st0 of
       Nothing -> fail ("the demo repository did not open: " <> maybe "timed out" T.unpack (stError st0))
-      Just _ -> pure ()
+      Just _ -> markOfflineAbsent env >> settle
     step "repository open"
     expect "2 packages"
     expect "cabalist-demo-app"
@@ -282,8 +307,17 @@ selfTestSteps opts dir = do
     expect "Republish candidate"
     expect "The candidate is on Hackage"
     shot "09-candidate-up"
+    -- Also verify light mode renders cleanly on a rich state, then return to dark.
+    modifyState env (\s -> s {stTheme = ThemeLight})
+    settle
+    shot "09-candidate-up-light"
+    modifyState env (\s -> s {stTheme = ThemeDark})
+    settle
     click "Republish candidate"
     st3 <- waitForJobs
+    _ <- waitForRepo env
+    markOfflineAbsent env
+    settle
     case reverse (toList (stJobs st3)) of
       (j : _) | jobStatus j == JobSucceeded, optForce (jobOptions j) -> pure ()
       js -> dumpVisible >> fail ("republishing the candidate did not succeed: " <> show [(jobAction j, jobStatus j) | j <- js])
