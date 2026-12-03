@@ -7,7 +7,7 @@ holding one package at its root or many in subdirectories of a monorepo.
 
 ![cabalist with a two-package monorepo, one package's candidate up on Hackage](docs/screenshot.png)
 
-Version, tag, upload candidates, upload documentation, and publish. Supports monorepos and cabal subliraries.
+Version, tag, upload candidates, upload documentation, and publish. Supports monorepos and cabal sublibraries.
 
 ## Logging in to Hackage
 
