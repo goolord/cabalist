@@ -486,15 +486,16 @@ releaseTrack pal stops at current = do
           let hoverBg = if lit then lerpColor (palRaised pal) (palGround pal) 0.35 else colorTransparent
           (_, resp) <-
             styled (panelStyle (background hoverBg . borderWidth 0 . cornerRadius 6)) $
-              selectableRowWith' False (direction Column . itemsStart . padLRTB 2 8 4 4 . gap 2 . fillW) labelBox
+              selectableRowWith' False (direction Column . itemsStart . padLRTB 6 10 5 5 . gap 2 . fillW) labelBox
           pure resp
         else do
           (_, resp) <-
-            columnWith' (fillW . padLRTB 2 8 4 4 . gap 2 . tight) labelBox
+            columnWith' (fillW . padLRTB 6 10 5 5 . gap 2 . tight) labelBox
           pure resp
-    -- Dot radius is 8.2; centering at x=10.2 places its left edge at x=2,
-    -- aligning flush with padLeft 2 and the surrounding content column.
-    dotCenter = 10.2
+    -- Hover ring radius is 11.5; centering at x=14 leaves 2.5px inside the
+    -- widget's clip rect so the left arc is never clipped, and places the
+    -- 8px dot's left edge at x=6, matching padLeft 6 on the stop label.
+    dotCenter = 14
     reached i = i <= at
     dotColour i
       | i < at = palSage pal

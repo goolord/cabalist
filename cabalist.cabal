@@ -73,6 +73,9 @@ executable cabalist
         Gui.State
         Gui.Style
         Gui.View
+        Paths_cabalist
+    autogen-modules:
+        Paths_cabalist
     build-depends:
         base,
         cabalist,
@@ -84,6 +87,9 @@ executable cabalist
         process,
         text
     ghc-options: -threaded -rtsopts "-with-rtsopts=-N2 -I0"
+    if os(windows)
+        c-sources:   cbits/console_windows.c
+        ghc-options: -optl-mconsole
 
 test-suite cabalist-test
     import:           shared
